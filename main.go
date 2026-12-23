@@ -6,13 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/gotd/td/constant"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
@@ -86,7 +89,7 @@ func usage() {
 download / upload 额外参数:
   -threads <n>  分片并发上限（1–64）：下载默认 4，Premium 默认 8；上传默认 4
   --transfer-stats  在 stderr 输出传输诊断
-  --resume          仅 download：启用完整文档的校验续传
+  --resume=false    仅 download：关闭已知大小完整文档的校验续传（默认开启）
 
 --range 支持的写法（按消息 ID 从小到大下载）:
   >100        消息 ID 大于 100
@@ -179,15 +182,47 @@ func yesNo(b bool) string {
 	return "否"
 }
 
+// parseDownloadTarget 将私有消息链接转换为明确的频道 ID 和默认消息范围。
+func parseDownloadTarget(target, rangeArg string, rangeExplicit bool) (string, string, error) {
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "t.me/c/") {
+		lower = "https://" + lower
+		target = "https://" + target
+	}
+	if !strings.HasPrefix(lower, "https://t.me/c/") && !strings.HasPrefix(lower, "http://t.me/c/") {
+		return target, rangeArg, nil
+	}
+
+	invalid := errors.New("-id 私有消息链接无效，应为 https://t.me/c/<频道ID>/<消息ID>")
+	u, err := url.Parse(target)
+	if err != nil {
+		return "", "", invalid
+	}
+	parts := strings.Split(u.EscapedPath(), "/")
+	if len(parts) != 4 {
+		return "", "", invalid
+	}
+	channel, chErr := strconv.ParseUint(parts[2], 10, 40)
+	message, msgErr := strconv.ParseUint(parts[3], 10, 31)
+	marked := -1_000_000_000_000 - int64(channel)
+	if chErr != nil || msgErr != nil || channel == 0 || message == 0 || !constant.TDLibPeerID(marked).IsChannel() {
+		return "", "", invalid
+	}
+	if !rangeExplicit {
+		rangeArg = "=" + strconv.FormatUint(message, 10)
+	}
+	return strconv.FormatInt(marked, 10), rangeArg, nil
+}
+
 func runDownloadCommand(args []string) error {
 	fs := flag.NewFlagSet("download", flag.ContinueOnError)
 	config, proxyAddr := commonFlags(fs)
 	threads := fs.Int("threads", tools.DefaultThreads, "分片并发数")
 	transferStats := fs.Bool("transfer-stats", false, "在 stderr 输出传输诊断")
-	channelID := fs.String("id", "", "频道 ID 或 @用户名")
+	channelID := fs.String("id", "", "频道 ID、@用户名或私有消息链接")
 	rangeArg := fs.String("range", ">0", "消息范围")
 	prefix := fs.String("prefix", "", "文件名通配符，; 分隔多条")
-	resume := fs.Bool("resume", false, "启用完整文档的校验续传")
+	resume := fs.Bool("resume", true, "对已知大小的完整文档启用校验续传；用 --resume=false 关闭")
 	since := fs.String("since", "", "只下载该日期（含）之后的消息，如 2026-09-01")
 	until := fs.String("until", "", "只下载该日期（含）之前的消息")
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -205,7 +240,20 @@ func runDownloadCommand(args []string) error {
 			return fmt.Errorf("--prefix 通配符无效 %q: %w", pattern, err)
 		}
 	}
-	msgRange, err := tools.ParseRange(*rangeArg)
+	var rangeExplicit, threadsExplicit bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "range":
+			rangeExplicit = true
+		case "threads":
+			threadsExplicit = true
+		}
+	})
+	target, effectiveRange, err := parseDownloadTarget(*channelID, *rangeArg, rangeExplicit)
+	if err != nil {
+		return err
+	}
+	msgRange, err := tools.ParseRange(effectiveRange)
 	if err != nil {
 		return err
 	}
@@ -214,8 +262,6 @@ func runDownloadCommand(args []string) error {
 		return err
 	}
 
-	threadsExplicit := false
-	fs.Visit(func(f *flag.Flag) { threadsExplicit = threadsExplicit || f.Name == "threads" })
 	var stats *tools.TransferStats
 	if *transferStats {
 		stats = new(tools.TransferStats)
@@ -238,7 +284,7 @@ func runDownloadCommand(args []string) error {
 			fmt.Fprintf(os.Stderr, "无法确认 Premium 状态，下载使用普通并发上限 %d\n", workerLimit)
 		}
 		manager := tools.NewPeerManager(client.API(), store)
-		peer, err := manager.Resolve(ctx, *channelID)
+		peer, err := manager.Resolve(ctx, target)
 		if err != nil {
 			return err
 		}

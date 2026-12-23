@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -171,7 +172,18 @@ func TestDownloadResumeCheckpointsOnCancellation(t *testing.T) {
 					entries, _ := parts.ReadDir(-1)
 					_ = parts.Close()
 					for _, ent := range entries {
-						if info, err := ent.Info(); err == nil && info.Size() == partSize {
+						if !strings.HasSuffix(ent.Name(), ".resume-part") {
+							continue
+						}
+						// 预分配会改变逻辑长度，但只有读回完整首块才表示真的写入了数据。
+						f, err := root.Open(ent.Name())
+						if err != nil {
+							return err
+						}
+						var got [partSize]byte
+						n, _ := f.ReadAt(got[:], 0)
+						_ = f.Close()
+						if n == partSize && bytes.Equal(got[:], part) {
 							cancel()
 							return ctx.Err()
 						}
@@ -202,8 +214,12 @@ func TestDownloadResumeCheckpointsOnCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer state.close()
-	if state.acknowledged != partSize {
-		t.Fatalf("checkpoint = %d, want %d", state.acknowledged, partSize)
+	if state.acknowledged != partSize || state.dataInfo.Size() != partSize {
+		t.Fatalf("中断后断点 = %d、临时文件长度 = %d，均应为 %d", state.acknowledged, state.dataInfo.Size(), partSize)
+	}
+	got, err := root.ReadFile(state.part)
+	if err != nil || !bytes.Equal(got, part) {
+		t.Fatalf("中断后应完整保留已写入的首块：长度 = %d，错误 = %v", len(got), err)
 	}
 }
 

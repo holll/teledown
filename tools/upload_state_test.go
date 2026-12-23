@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -137,7 +138,7 @@ func TestFinishUploadQuarantineNeverOverwritesReplacement(t *testing.T) {
 			if occupied {
 				checkUploadTestContents(t, filepath.Join(dir, staged), "unexpected candidate")
 				checkUploadTestContents(t, public, "newer entry")
-				if !strings.Contains(err.Error(), filepath.Join(dir, staged)) {
+				if !strings.Contains(err.Error(), strconv.Quote(filepath.Join(dir, staged))) {
 					t.Fatalf("missing recovery path: %v", err)
 				}
 			} else {

@@ -455,15 +455,22 @@ func prepareDownloadFile(ctx context.Context, file *os.File, info *mediaInfo) er
 		return fmt.Errorf("重置临时文件偏移失败: %w", err)
 	}
 	if info.Size > 0 {
-		supported, err := preallocateFile(file, info.Size)
-		if err != nil {
-			return fmt.Errorf("预分配 %s 失败: %w", humanBytes(info.Size), err)
-		}
-		if !supported {
-			fmt.Fprintf(os.Stderr, "当前系统或文件系统不支持预分配磁盘空间，继续下载: %s\n", info.Name)
+		if _, err := reserveDownloadSpace(file, info); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
+}
+
+func reserveDownloadSpace(file *os.File, info *mediaInfo) (bool, error) {
+	supported, err := preallocateFile(file, info.Size)
+	if err != nil {
+		return supported, fmt.Errorf("预分配 %s 失败: %w", humanBytes(info.Size), err)
+	}
+	if !supported {
+		fmt.Fprintf(os.Stderr, "当前系统或文件系统不支持预分配磁盘空间，继续下载: %s\n", info.Name)
+	}
+	return supported, nil
 }
 
 type byteRange struct{ start, end int64 }

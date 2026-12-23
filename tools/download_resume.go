@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/gotd/td/telegram"
@@ -352,6 +353,36 @@ func downloadWithResume(ctx context.Context, client *telegram.Client, root *os.R
 	}
 
 	if verified < id.Size {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var complete, reserved bool
+		defer func() {
+			if !complete {
+				if trimErr := trimResumeFile(state.data, state.acknowledged, reserved); trimErr != nil {
+					err = errors.Join(err, fmt.Errorf("释放续传文件尾部空间失败: %w", trimErr))
+				}
+			}
+		}()
+		if runtime.GOOS == "linux" {
+			// 先扩展逻辑长度，确保截断也能释放预分配失败时已分配的块。
+			// 逻辑长度不计入断点，断点只记录实际写入的连续范围。
+			if err := state.data.Truncate(id.Size); err != nil {
+				return fmt.Errorf("设置续传临时文件长度失败: %w", err)
+			}
+		}
+		reserved, err = reserveDownloadSpace(state.data, info)
+		if err != nil {
+			return err
+		}
+		if runtime.GOOS == "linux" && !reserved {
+			if err := state.data.Truncate(verified); err != nil {
+				return fmt.Errorf("恢复临时文件长度失败: %w", err)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sink := downloadSink{file: state.data, bar: bar, size: id.Size}
 		if verified > 0 {
 			sink.ranges = []byteRange{{start: 0, end: verified}}
@@ -378,6 +409,7 @@ func downloadWithResume(ctx context.Context, client *telegram.Client, root *os.R
 		if runErr != nil {
 			return runErr
 		}
+		complete = true
 	}
 	if err := state.data.Sync(); err != nil {
 		return err
@@ -386,4 +418,19 @@ func downloadWithResume(ctx context.Context, client *telegram.Client, root *os.R
 		return err
 	}
 	return publishDownload(ctx, root, state.data, state.part, target, mediaProofPath(target, info), id.Size)
+}
+
+func trimResumeFile(file *os.File, prefix int64, reserved bool) error {
+	if err := file.Truncate(prefix); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" && reserved {
+		// Windows 缩短 EOF 不一定会同时缩减 FileAllocationInfo。
+		if supported, err := preallocateFile(file, prefix); err != nil {
+			return err
+		} else if !supported {
+			return errors.New("文件系统不支持缩减预留空间")
+		}
+	}
+	return nil
 }

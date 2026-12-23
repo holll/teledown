@@ -17,6 +17,26 @@ import (
 	"github.com/gotd/td/tg"
 )
 
+func TestParseDownloadTarget(t *testing.T) {
+	for _, tc := range []struct {
+		target, rangeArg  string
+		explicit          bool
+		wantID, wantRange string
+	}{
+		{"https://t.me/c/2503177410/21562", ">0", false, "-1002503177410", "=21562"},
+		{"t.me/c/2503177410/21562?single", ">0", false, "-1002503177410", "=21562"},
+		{"https://t.me/c/2503177410/21562", "100..200", true, "-1002503177410", "100..200"},
+		{"https://t.me/c/2503177410/21562", ">0", true, "-1002503177410", ">0"},
+		{"https://t.me/somechannel", ">0", false, "https://t.me/somechannel", ">0"},
+		{"2503177410", ">0", false, "2503177410", ">0"},
+	} {
+		id, rangeArg, err := parseDownloadTarget(tc.target, tc.rangeArg, tc.explicit)
+		if err != nil || id != tc.wantID || rangeArg != tc.wantRange {
+			t.Errorf("%q: 得到 %q, %q, %v；期望 %q, %q", tc.target, id, rangeArg, err, tc.wantID, tc.wantRange)
+		}
+	}
+}
+
 func TestTransferFlagsFailBeforeOpeningConfig(t *testing.T) {
 	cases := []struct {
 		name string
@@ -24,6 +44,9 @@ func TestTransferFlagsFailBeforeOpeningConfig(t *testing.T) {
 		args []string
 		want string
 	}{
+		{"private link missing message", runDownloadCommand, []string{"-id", "https://t.me/c/2503177410/"}, "私有消息链接无效"},
+		{"private link invalid channel", runDownloadCommand, []string{"-id", "https://t.me/c/0/21562"}, "私有消息链接无效"},
+		{"private link message overflow", runDownloadCommand, []string{"-id", "https://t.me/c/2503177410/2147483648"}, "私有消息链接无效"},
 		{"download threads", runDownloadCommand, []string{"-id", "1234", "-threads", "65"}, "-threads"},
 		{"upload threads", runUploadCommand, []string{"-path", "input.bin", "-threads", "0"}, "-threads"},
 		{"download wildcard", runDownloadCommand, []string{"-id", "1234", "--prefix", "*.mp4;abc["}, "--prefix"},

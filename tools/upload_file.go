@@ -248,7 +248,7 @@ func uploadOne(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, path
 		// 缩略图很小，不再单独显示进度
 		input, err := uploader.NewUploader(partClient).FromBytes(ctx, "thumb.jpg", thumbData)
 		if err != nil {
-			fmt.Printf("提示：%s 缩略图上传失败（%v），改以无缩略图上传\n", name, err)
+			ProgressLogf("提示：%s 缩略图上传失败（%v），改以无缩略图上传\n", name, err)
 		} else {
 			thumbInput = input
 		}
